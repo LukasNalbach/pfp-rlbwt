@@ -43,8 +43,9 @@ cmake --build build -j
 | `PFP_RLBWT_BUILD_COMP`, `PFP_RLBWT_BUILD_COMP_CLI` | `ON` if pfp-rlbwt is the top-level project, else `OFF` | build the compressor library `pfp_rlbwt_comp` and `pfp-rlbwt-comp` |
 | `PFP_RLBWT_BUILD_TESTS` | `OFF` | build the tests |
 
-The general options and environment variables
-(`PFP_RLBWT_MARCH_NATIVE`, `PFP_RLBWT_TMPDIR`, ...) are described in string-utils.
+The general options and environment variables (`PFP_RLBWT_MARCH_NATIVE`, `PFP_RLBWT_MARCH` for binaries that run on
+other CPUs, `PFP_RLBWT_STATIC_RUNTIME`, `PFP_RLBWT_TMPDIR`, ...) are described in
+[string-utils](https://github.com/LukasNalbach/string-utils#options-and-environment-variables).
 
 ### macOS
 
