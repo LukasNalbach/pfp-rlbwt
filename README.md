@@ -73,9 +73,9 @@ Tested on Apple silicon with Apple Clang 21 (macOS 26).
   consists of the mapped bytes, and the map is stored in the runs file as the section `section_byte_map`: the symbol of
   the smallest byte (64 bits), then the distinct bytes in increasing order (one byte each); `rlbwt::byte_map::load`
   reads it. With `-fasta on` (or `auto`, the default, for files that start like FASTA files), the text is derived from
-  the FASTA file: each header line and each run of symbols outside the alphabet of `-A` (default `ACGT`, after
-  upper-casing) is replaced with one separator symbol (`0x7F`), the lines before the first header are skipped and
-  carriage returns are dropped.
+  the FASTA file: each header line and each run of symbols outside the alphabet of `-A` (default: every printable
+  character, after upper-casing) is replaced with one separator symbol (`0x7F`), the lines before the first header are
+  skipped and carriage returns are dropped.
 - **pfp-rlbwt-comp**: compresses a file into `<input_file>.rlbwt` and restores it with `-d`. A FASTA file is stored as
   its sequences, its header lines and its line layout (`-fasta on|off|auto`).
   `pfp-rlbwt-comp -p 16 text.txt` and `pfp-rlbwt-comp -d -p 16 -o restored.txt text.txt.rlbwt`
