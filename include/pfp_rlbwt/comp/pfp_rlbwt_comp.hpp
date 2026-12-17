@@ -121,8 +121,7 @@ inline compress_result compress(const std::string& input_file, const std::string
 /**
  * @brief decompresses a file written by compress into a file: builds M_LF from the runs and reverts the pieces
  *        of the text between the start pairs with several threads, which write them to the output file (in the
- *        FASTA mode, the pieces of the sequence text are passed in order to the restoration of the FASTA file,
- *        which writes them with the headers and the line ends)
+ *        FASTA mode with the header lines and the line ends between the symbols of the sequence text)
  * @param input_file the compressed file
  * @param output_file the file the text is written to
  * @param params parameters

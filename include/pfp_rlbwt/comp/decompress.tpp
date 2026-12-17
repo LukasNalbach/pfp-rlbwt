@@ -37,19 +37,19 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <limits>
-#include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <coding/byte_codes.hpp>
 #include <coding/range_coder.hpp>
 #include <data_structures/interleaved_bit_aligned_vectors.hpp>
-#include <fasta/restore.hpp>
+#include <fasta/position_map.hpp>
 #include <fasta/split.hpp>
 #include <misc/bits.hpp>
 #include <misc/files.hpp>
@@ -95,24 +95,22 @@ private:
     uint64_t begin = 0; // [begin, end) are the buffered positions of the file
     uint64_t end = 0;
     char* buffer; // [0..window_bytes-1] the byte at position window + i is buffer[i] (aligned to sector)
-    phase_progress* prog; // counts the bytes written (nullptr: none)
 
 public:
     /**
      * @brief creates a writer
      * @param file the file
      * @param buffer_bytes the size of the buffer in bytes (rounded up to a multiple of the sector size)
-     * @param prog counts the bytes written (nullptr: none)
      */
-    backward_writer(direct_positioned_file& file, uint64_t buffer_bytes, phase_progress* prog = nullptr)
+    backward_writer(direct_positioned_file& file, uint64_t buffer_bytes)
         : file(&file), window_bytes(std::max<uint64_t>(1, div_ceil(buffer_bytes, sector)) * sector),
-          buffer(static_cast<char*>(allocate_aligned(window_bytes))), prog(prog)
+          buffer(static_cast<char*>(allocate_aligned(window_bytes)))
     {
     }
 
     backward_writer(backward_writer&& other) noexcept
         : file(other.file), window_bytes(other.window_bytes), window(other.window), begin(other.begin),
-          end(other.end), buffer(std::exchange(other.buffer, nullptr)), prog(other.prog)
+          end(other.end), buffer(std::exchange(other.buffer, nullptr))
     {
         other.begin = other.end;
     }
@@ -147,7 +145,6 @@ public:
     {
         if (begin == end) return;
         file->write(buffer + (begin - window), end - begin, begin);
-        if (prog != nullptr) prog->advance(end - begin);
         begin = end;
     }
 };
@@ -380,8 +377,8 @@ public:
      *        byte at its text position, moves to the next BWT row with M_LF and prefetches the block that its next
      *        move reads; a strand that has reported its piece takes a new one
      * @param k the number of strands
-     * @param take function called as take(s, strand, wait); it assigns a piece to strand s (see start_piece) and
-     *        returns true, or returns false if there is none; wait is true iff no other strand has a piece
+     * @param take function called as take(s, strand); it assigns a piece to strand s (see start_piece) and returns
+     *        true, or returns false if there is none
      * @param report function called as report(s, i, c) with c = T[i], from right to left within each piece
      * @param finish function called as finish(s) after strand s has reported its piece
      */
@@ -396,7 +393,7 @@ public:
 
         // assigns pieces to idle strands
         auto refill = [&] {
-            while (!idle.empty() && take(idle.back(), strands[idle.back()], active.empty())) {
+            while (!idle.empty() && take(idle.back(), strands[idle.back()])) {
                 active.push_back(idle.back());
                 idle.pop_back();
             }
@@ -449,7 +446,7 @@ public:
         run_on_threads(threads, [&](uint64_t thread, uint64_t) {
             std::vector<uint64_t> length_of(k); // [0..k-1] the length of the piece of each strand
 
-            revert_strands(k, [&](uint64_t s, strand_t& st, bool) {
+            revert_strands(k, [&](uint64_t s, strand_t& st) {
                 if (next.load(std::memory_order_relaxed) >= pieces) return false;
                 const uint64_t j = next.fetch_add(1, std::memory_order_relaxed);
                 if (j >= pieces) return false;
@@ -461,130 +458,52 @@ public:
             });
         });
     }
-
-    /**
-     * @brief reverts the pieces of the text with up to num_threads threads, each with num_strands strands (see
-     *        revert_strands), and passes them to consume in the order of their positions; a strand takes the next
-     *        piece only while fewer than two pieces per strand have been taken and not consumed
-     * @param consume function called as consume(bytes, len) with each piece, by one thread at a time
-     * @param num_threads the maximum number of threads
-     * @param num_strands the number of strands per thread
-     * @param prog counts the bytes of the reverted pieces (nullptr: none)
-     */
-    template <typename consume_fnc_t>
-    void revert_in_order(consume_fnc_t consume, uint64_t num_threads, uint64_t num_strands,
-        phase_progress* prog = nullptr) const
-    {
-        if (n == 0) return;
-        const uint64_t pieces = num_pieces();
-        const uint64_t k = std::max<uint64_t>(1, num_strands);
-        const uint64_t threads = std::max<uint64_t>(1, std::min(num_threads, div_ceil(pieces, k)));
-        const uint64_t max_open = 2 * threads * k; // the largest number of pieces taken and not consumed
-        std::mutex lock; // guards the variables below
-        std::condition_variable progressed; // notified when a piece has been consumed or a thread has failed
-        std::vector<no_init_vector<uint8_t>> reverted(pieces); // [0..pieces-1] the reverted pieces not yet consumed
-        std::vector<uint8_t> is_reverted(pieces, 0); // [0..pieces-1] whether piece j has been reverted
-        uint64_t next = 0; // the next piece to take
-        uint64_t consumed = 0; // the number of consumed pieces
-        bool consuming = false; // whether a thread consumes pieces
-        bool failed = false; // whether a thread has thrown an exception
-
-        run_on_threads(threads, [&](uint64_t, uint64_t) {
-            std::vector<uint64_t> piece_of(k); // [0..k-1] the piece of each strand
-            std::vector<uint64_t> first_of(k); // [0..k-1] the first text position of the piece of each strand
-            std::vector<no_init_vector<uint8_t>> bytes(k); // [0..k-1] the bytes of the piece of each strand
-
-            try {
-                revert_strands(k, [&](uint64_t s, strand_t& st, bool wait) {
-                    uint64_t j;
-
-                    {
-                        std::unique_lock<std::mutex> guard(lock);
-                        auto ready = [&] { return failed || next == pieces || next < consumed + max_open; };
-
-                        if (wait) {
-                            progressed.wait(guard, ready);
-                        } else if (!ready()) {
-                            return false;
-                        }
-
-                        if (failed || next == pieces) return false;
-                        j = next++;
-                    }
-
-                    piece_of[s] = j;
-                    st = start_piece(j);
-                    first_of[s] = st.first;
-                    resize_no_init(bytes[s], st.t + 1 - st.first);
-                    return true;
-                }, [&](uint64_t s, uint64_t i, uint8_t c) {
-                    bytes[s][i - first_of[s]] = c;
-                }, [&](uint64_t s) {
-                    if (prog != nullptr) prog->advance(bytes[s].size());
-                    std::unique_lock<std::mutex> guard(lock);
-                    reverted[piece_of[s]] = std::move(bytes[s]);
-                    bytes[s] = no_init_vector<uint8_t>();
-                    is_reverted[piece_of[s]] = 1;
-                    if (consuming) return;
-                    consuming = true;
-
-                    // consume the reverted pieces that follow the consumed ones
-                    while (!failed && consumed < pieces && is_reverted[consumed]) {
-                        no_init_vector<uint8_t> ready = std::move(reverted[consumed]);
-                        guard.unlock();
-                        consume(reinterpret_cast<const char*>(ready.data()), ready.size());
-                        ready = no_init_vector<uint8_t>();
-                        guard.lock();
-                        consumed++;
-                        progressed.notify_all();
-                    }
-
-                    consuming = false;
-                });
-            } catch (...) {
-                std::lock_guard<std::mutex> guard(lock);
-                failed = true;
-                progressed.notify_all();
-                throw;
-            }
-        });
-    }
 };
 
 /**
  * @brief decompresses a compressed file into an output
  * @param file the bytes of the compressed file
  * @param params parameters
- * @param revert_plain is called as revert_plain(text) in the plain mode; it reverts the text into the output and
- *        returns n
- * @param out the output of the FASTA mode
- * @return the length of the output
+ * @param write called as write(size, revert) with the size of the output; it calls revert(writers) once, where
+ *        writers[w].put(i, c) writes the byte c to the position i of the output for each strand w in
+ *        [0..num_threads * num_strands - 1]; each strand writes consecutive positions from right to left
+ * @return the size of the output
  */
-template <typename revert_plain_t>
-inline uint64_t decompress_into(const no_init_vector<uint8_t>& file, const decompress_params& params,
-    revert_plain_t revert_plain, fasta_output& out)
+template <typename write_fnc_t>
+inline uint64_t decompress_into(const no_init_vector<uint8_t>& file, const decompress_params& params, write_fnc_t write)
 {
     const uint64_t p = std::max<uint64_t>(1, params.num_threads);
     byte_reader in(file.data(), file.size());
     const uint8_t mode = in.byte();
     if (mode != text_mode_plain && mode != text_mode_fasta) throw invalid_file();
-
-    if (mode == text_mode_plain) {
-        decompressor text(in, params);
-        return revert_plain(text);
-    }
-
-    const fasta_section section = fasta_section::read(in);
+    std::optional<fasta_position_map> map; // the positions of the text in the FASTA file
+    if (mode == text_mode_fasta) map.emplace(fasta_section::read(in));
     decompressor text(in, params);
+    if (map && map->text_size() != text.size()) throw invalid_file();
+    const uint64_t size = map ? map->file_size() : text.size();
     auto time = now();
     log_phase_start(params.log, time, "reverting the BWT");
-    fasta_restorer restorer(section, out);
     phase_progress prog(params.log, text.size());
-    text.revert_in_order([&](const char* bytes, uint64_t len) { restorer.append(bytes, len); }, p, params.num_strands,
-        &prog);
+
+    write(size, [&](auto& writers) {
+        if (!map) {
+            text.revert([&](uint64_t w, uint64_t i, uint8_t c) { writers[w].put(i, c); }, p, params.num_strands, &prog);
+            return;
+        }
+
+        std::vector<fasta_backward_writer<std::decay_t<decltype(writers[0])>>> fasta_writers;
+        fasta_writers.reserve(writers.size());
+        for (auto& writer : writers) fasta_writers.emplace_back(*map, writer);
+
+        if (text.size() == 0) {
+            fasta_writers[0].finish_start();
+        } else {
+            text.revert([&](uint64_t w, uint64_t i, uint8_t c) { fasta_writers[w].put(i, c); }, p, params.num_strands,
+                &prog);
+        }
+    });
+
     prog.finish();
-    restorer.finish();
-    const uint64_t size = out.finish();
     log_phase_end(params.log, time);
     return size;
 }
@@ -592,50 +511,40 @@ inline uint64_t decompress_into(const no_init_vector<uint8_t>& file, const decom
 inline uint64_t decompress(const std::string& input_file, const std::string& output_file,
     const decompress_params& params)
 {
-    const uint64_t p = std::max<uint64_t>(1, params.num_threads);
-    const no_init_vector<uint8_t> file = read_file(input_file);
-    fasta_output out(output_file);
-
-    return decompress_into(file, params, [&](const decompressor& text) {
-        const uint64_t n = text.size();
-        auto time = now();
-        log_phase_start(params.log, time, "reverting the BWT");
-        direct_positioned_file output(output_file, n);
-        phase_progress prog(params.log, n);
+    return decompress_into(read_file(input_file), params, [&](uint64_t size, auto revert) {
+        direct_positioned_file output(output_file, size);
 
         {
-            // [0..p * k - 1] the writer of each strand; the strands of a thread share huge_page_bytes of buffers
+            // the strands of a thread share huge_page_bytes of buffers
             const uint64_t k = std::max<uint64_t>(1, params.num_strands);
+            const uint64_t num_writers = std::max<uint64_t>(1, params.num_threads) * k;
             std::vector<backward_writer> writers;
-            writers.reserve(p * k);
-            for (uint64_t w = 0; w < p * k; w++) writers.emplace_back(output, div_ceil(huge_page_bytes, k), &prog);
-            text.revert([&](uint64_t w, uint64_t i, uint8_t c) { writers[w].put(i, c); }, p, k);
+            writers.reserve(num_writers);
+            for (uint64_t w = 0; w < num_writers; w++) writers.emplace_back(output, div_ceil(huge_page_bytes, k));
+            revert(writers);
         }
 
-        prog.finish();
-
         if (!output.close_file()) throw std::runtime_error("cannot write " + output_file);
-        log_phase_end(params.log, time);
-        return n;
-    }, out);
+    });
 }
 
 inline std::string decompress(const std::string& input_file, const decompress_params& params)
 {
-    const uint64_t p = std::max<uint64_t>(1, params.num_threads);
-    std::string result;
-    fasta_output out(&result);
+    // writes to a string
+    struct string_writer {
+        std::string* bytes; // the string
 
-    decompress_into(read_file(input_file), params, [&](const decompressor& text) {
-        resize_no_init(result, text.size());
-        auto time = now();
-        log_phase_start(params.log, time, "reverting the BWT");
-        phase_progress prog(params.log, text.size());
-        text.revert([&](uint64_t, uint64_t i, uint8_t c) { result[i] = char(c); }, p, params.num_strands, &prog);
-        prog.finish();
-        log_phase_end(params.log, time);
-        return text.size();
-    }, out);
+        void put(uint64_t i, uint8_t c) { (*bytes)[i] = char(c); }
+    };
+
+    std::string result;
+
+    decompress_into(read_file(input_file), params, [&](uint64_t size, auto revert) {
+        resize_no_init(result, size);
+        std::vector<string_writer> writers(
+            std::max<uint64_t>(1, params.num_threads) * std::max<uint64_t>(1, params.num_strands), { &result });
+        revert(writers);
+    });
 
     return result;
 }
