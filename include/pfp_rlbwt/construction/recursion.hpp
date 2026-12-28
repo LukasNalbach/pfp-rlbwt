@@ -326,6 +326,7 @@ parse_sa<idx_t> sort_parse_recursively(phrase_arrays<idx_t, sym_t>& arr, uint64_
     level_prm.write_bwt = level_prm.write_lcp = false;
     level_prm.write_sa = !sampled || num_repeated_ranks != 0;
     level_prm.extra_sections.clear();
+    level_prm.reversed_parsing_file.clear();
     const std::string level_prefix = prefix + "_" + std::to_string(current_level + 1);
 
     /* on the next level, SA of P is written to ends_by_rank (allocated once the word ids are freed), whose values are

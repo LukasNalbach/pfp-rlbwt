@@ -75,6 +75,18 @@ result build(const text_source<sym_t>& text, const std::string& prefix, const pa
 template <typename sym_t>
 result build(text_ranges<sym_t>& text, const std::string& prefix, const params& prm);
 
+/**
+ * @brief builds the output of the reversed text T^R from its prefix-free parsing, which build has written for T (see
+ *        params::reversed_parsing_file), without reading the text; the output is the same as that of build for T^R
+ * @tparam sym_t type of a symbol; the same as in the call of build
+ * @param parsing_file path of the file with the parsing; it is removed
+ * @param prefix path prefix of the output files
+ * @param prm parameters; window and modulus are not used (the ones of the call of build apply)
+ * @return sizes of the parsing and of the output
+ */
+template <typename sym_t>
+result build_reversed(const std::string& parsing_file, const std::string& prefix, const params& prm);
+
 } // namespace pfp_rlbwt
 
 // the instantiations are compiled into the library (see src/instantiations.cpp)
@@ -84,6 +96,8 @@ result build(text_ranges<sym_t>& text, const std::string& prefix, const params& 
     extern template pfp_rlbwt::result pfp_rlbwt::build<sym_t>(const rlbwt::text_source<sym_t>&, const std::string&, \
         const pfp_rlbwt::params&); \
     extern template pfp_rlbwt::result pfp_rlbwt::build<sym_t>(pfp_rlbwt::text_ranges<sym_t>&, const std::string&, \
+        const pfp_rlbwt::params&); \
+    extern template pfp_rlbwt::result pfp_rlbwt::build_reversed<sym_t>(const std::string&, const std::string&, \
         const pfp_rlbwt::params&);
 
 STRING_UTILS_FOR_EACH_SYMBOL_TYPE(PFP_RLBWT_EXTERN)

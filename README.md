@@ -6,7 +6,7 @@ This repository contains a C++ library that computes the run-length encoded BWT 
 - **pfp_rlbwt** (`pfp_rlbwt::build`) computes the runs of the BWT of a text in parallel. The text has symbols of 1 to
   8 bytes and is read from a file, from memory or from a FASTA file. Optionally, it also writes the suffix array values
   at the starts and ends of the runs, the LCP values at the starts of the runs, the BWT, the suffix array and the LCP
-  array.
+  array. `pfp_rlbwt::build_reversed` then computes the same for the reversed text without reading the text again.
 - The runs are written to a runs file in a plain or a compressed format. The readers of both formats (sequential, with
   random access on the disk and in RAM) are part of [string-utils](https://github.com/LukasNalbach/string-utils)
   (`rlbwt/`).
@@ -64,7 +64,7 @@ Tested on Apple silicon with Apple Clang 21 (macOS 26).
 
 `<tool> -h` prints the options of a tool.
 
-- **pfp-rlbwt**: writes the runs of the BWT of a file to `<input_file>.bwt-runs`, in the compressed format with
+- **pfp-rlbwt**: writes the runs of the BWT of a file to `<input_file>.bwt-run-data`, in the compressed format with
   `-format compressed`, with `-sa` and `-lcp` also the SA and LCP samples, and with `-full-sa` also the suffix array.
   `pfp-rlbwt -p 8 -format compressed -sa -lcp text.txt`
 
@@ -129,6 +129,29 @@ int main()
     std::cout << disk.run_of(7) << " " << disk.length(4) << std::endl; // 4 5
     pfp_rlbwt::packed_ram_reader packed(data, 2);
     std::cout << packed.run(1).start << " " << packed.sa_end(0) << std::endl; // 3 2
+}
+```
+
+The BWT runs of a text and of the reversed text. `build` writes the prefix-free parsing of the reversed text to the file
+`reversed_parsing_file`; `build_reversed` reads and removes this file:
+
+```cpp
+#include <iostream>
+#include <string>
+#include <pfp_rlbwt/pfp_rlbwt.hpp>
+
+int main()
+{
+    std::string T = "abaababaabb";
+    pfp_rlbwt::memory_source<uint8_t> text((const uint8_t*) T.data(), T.size());
+    pfp_rlbwt::params prm;
+    prm.num_threads = 2;
+    prm.reversed_parsing_file = "reversed.parsing";
+    std::cout << pfp_rlbwt::build(text, "text", prm).r << std::endl; // 6
+
+    // the runs of the BWT of bbaababaaba$
+    std::cout << pfp_rlbwt::build_reversed<uint8_t>(
+        "reversed.parsing", "reversed", prm).r << std::endl; // 8
 }
 ```
 

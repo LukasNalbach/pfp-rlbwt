@@ -242,6 +242,17 @@ public:
     val_t back() const { return blocks.back()[fill - 1]; }
 
     /**
+     * @brief calls fnc(values, num) for each block, from the last to the first, where values[0..num-1] are the values of
+     *        the block
+     * @param fnc function called for each block
+     */
+    template <typename fnc_t>
+    void for_each_block_backward(fnc_t fnc) const
+    {
+        for (uint64_t b = blocks.size(); b-- > 0;) fnc((const val_t*) blocks[b].get(), sizes[b]);
+    }
+
+    /**
      * @brief copies the values to dst (in order), applying fnc to each, and frees the blocks
      * @param dst destination of size() values
      * @param fnc function applied to each value

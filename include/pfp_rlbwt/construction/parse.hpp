@@ -106,9 +106,11 @@ inline uint64_t read_varint(reader_t& in);
  *        started, and all blocks after it also have 4 bytes per id
  */
 class word_id_vector {
-private:
+public:
     // bytes per id below 2^(8 short_bytes), and per larger id
     static constexpr uint8_t short_bytes = 3, long_bytes = sizeof(uint32_t);
+
+private:
     static constexpr uint64_t short_mask = (uint64_t { 1 } << (8 * short_bytes)) - 1;
 
     struct block {
@@ -158,6 +160,30 @@ private:
 
 public:
     inline void push_back(uint32_t id);
+
+    /**
+     * @brief appends ids as a block of their own
+     * @param bytes the ids, width bytes each (little endian), followed by long_bytes - width bytes
+     * @param size the number of ids (> 0)
+     * @param width bytes per id (short_bytes or long_bytes)
+     */
+    void append_block(malloc_array_t<uint8_t> bytes, uint64_t size, uint8_t width)
+    {
+        shrink_to_fit();
+        blocks.push_back({ std::move(bytes), size, width });
+        capacity = size;
+    }
+
+    /**
+     * @brief calls fnc(bytes, num, width) for each block, from the last to the first, where bytes stores the num ids of the
+     *        block, width bytes each (little endian)
+     * @param fnc function called for each block
+     */
+    template <typename fnc_t>
+    void for_each_block_backward(fnc_t fnc) const
+    {
+        for (uint64_t b = blocks.size(); b-- > 0;) fnc((const uint8_t*) blocks[b].bytes.get(), blocks[b].size, blocks[b].width);
+    }
 
     uint64_t size() const
     {
@@ -376,6 +402,49 @@ public:
     inline bool is_trigger() const { return mix(hash ^ seed) < threshold; }
 };
 
+// returns the inverse of the odd number x modulo 2^64
+constexpr uint64_t inverse_mod_64(uint64_t x)
+{
+    uint64_t inverse = x; // correct modulo 2^3; each step doubles the number of correct low bits
+    for (uint64_t bits = 3; bits < std::numeric_limits<uint64_t>::digits; bits *= 2) inverse *= 2 - x * inverse;
+    return inverse;
+}
+
+/**
+ * @brief a hash of the last w symbols of S that is equal for a window and the reversed window: the smaller one of the
+ *        polynomial hashes (see rolling_window_hash) of both. So a window of T is a trigger string if and only if the
+ *        reversed window is a trigger string of T^R, and the phrases of T^R are the reversed phrases of T.
+ */
+template <typename sym_t>
+class symmetric_window_hash {
+private:
+    static constexpr uint64_t inverse_base = inverse_mod_64(golden_ratio_64);
+
+    uint64_t threshold; // UINT64_MAX / modulus
+    uint64_t pow_w = 1; // golden_ratio_64^w
+    uint64_t pow_last = 1; // golden_ratio_64^(w - 1)
+    uint64_t hash = 0; // the hash of the window
+    uint64_t reversed_hash = 0; // the hash of the reversed window
+    uint64_t seed; // the seed on which the trigger strings depend (see is_trigger)
+
+public:
+    symmetric_window_hash(uint64_t w, uint64_t modulus, uint64_t seed) : threshold(UINT64_MAX / modulus), seed(seed)
+    {
+        for (uint64_t i = 0; i < w; i++) pow_w *= golden_ratio_64;
+        pow_last = pow_w * inverse_base;
+    }
+
+    // appends c to the window; out is the symbol w positions before c, which is removed from it (0 if there is none)
+    inline void add(sym_t c, sym_t out)
+    {
+        hash = hash * golden_ratio_64 + uint64_t(c) - uint64_t(out) * pow_w;
+        reversed_hash = (reversed_hash - uint64_t(out)) * inverse_base + uint64_t(c) * pow_last;
+    }
+
+    // returns whether the window is a trigger string
+    inline bool is_trigger() const { return mix(std::min(hash, reversed_hash) ^ seed) < threshold; }
+};
+
 // the strings of the words a thread has added to the dictionary, in blocks that grow from min_arena_block_size to
 // max_arena_block_size bytes
 class word_arena {
@@ -508,6 +577,7 @@ public:
 /**
  * @brief parses the phrases of S starting in a range of T (see text_ranges) and appends their phrase runs to out;
  *        positions are counted from the range on: its first symbol is at position 1 (in the first range, as in S)
+ * @tparam window_t the hash of the windows (rolling_window_hash<sym_t> or symmetric_window_hash<sym_t>)
  * @param in reads T from the start of the range on
  * @param first true <=> the range is the first one; the phrase starting at 0 is parsed too
  * @param prm parameters (window and modulus)
@@ -518,7 +588,7 @@ public:
  * @param block_len number of symbols read at once (see block_symbols)
  * @return the largest symbol read
  */
-template <typename sym_t>
+template <typename window_t, typename sym_t>
 uint64_t parse_phrases_in_range(typename text_ranges<sym_t>::reader& in, bool first, const params& prm,
     uint64_t seed, word_table<sym_t>& table, word_arena& arena, thread_phrases& out, uint64_t block_len);
 
@@ -527,11 +597,12 @@ uint64_t parse_phrases_in_range(typename text_ranges<sym_t>::reader& in, bool fi
  *        block_symbols<sym_t>() symbols of each of the p ranges the text is parsed in: 0, unless the sample has fewer
  *        than 1 / (degenerate_parse_tolerance * modulus) trigger strings per window with it and more with
  *        retry_trigger_seed
+ * @tparam window_t the hash of the windows (see parse_phrases_in_range)
  * @param text the text T
  * @param prm parameters (window, modulus, num_threads)
  * @return the seed
  */
-template <typename sym_t>
+template <typename window_t, typename sym_t>
 uint64_t choose_trigger_seed(text_ranges<sym_t>& text, const params& prm);
 
 /**
@@ -558,7 +629,7 @@ void rename_symbols(word_table<sym_t>& table, const std::array<uint8_t, 256>& ma
  * @brief computes the prefix-free parsing of S = $ T $^w and its dictionary
  * @param text the text T in prm.num_threads ranges (see text_ranges::split); if text_ranges::ranges_read returns a
  *        map, the symbols of T are renamed by it in the words before they are sorted
- * @param prm parameters
+ * @param prm parameters (with a reversed_parsing_file, the trigger strings are chosen by symmetric_window_hash)
  * @param seed the seed of the trigger strings (see rolling_window_hash)
  * @param parsed if not nullptr, called with the sizes of the parsing (see result) once the text is not read any more,
  *        before the dictionary is built; if it returns false, the parsing is returned without its dictionary

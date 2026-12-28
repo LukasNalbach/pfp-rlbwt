@@ -26,7 +26,7 @@
 
 /**
  * @file instantiations.cpp
- * @brief explicit instantiations of pfp_rlbwt::build, of the text sources and of the levels of the recursive
+ * @brief explicit instantiations of pfp_rlbwt::build and build_reversed, of the text sources and of the levels of the recursive
  *        prefix-free parsing for one symbol type; this file is compiled once per symbol width (PFP_RLBWT_SYMBOL_BYTES
  *        in [1, 8], see CMakeLists.txt)
  */
@@ -41,6 +41,7 @@ template result build<instantiated_symbol_t>(const text_source<instantiated_symb
     const params&);
 template result build<instantiated_symbol_t>(text_ranges<instantiated_symbol_t>&, const std::string&,
     const params&);
+template result build_reversed<instantiated_symbol_t>(const std::string&, const std::string&, const params&);
 
 // the levels after the first of the recursive prefix-free parsing, whose symbol types are uint24_t, uint32_t and
 // uint64_t (see build_level and sort_parse_recursively)

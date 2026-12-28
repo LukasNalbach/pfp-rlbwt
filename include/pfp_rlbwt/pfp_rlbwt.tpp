@@ -47,6 +47,7 @@
 #include <misc/log.hpp>
 
 #include <pfp_rlbwt/construction/recursion.hpp>
+#include <pfp_rlbwt/construction/reversed_parsing.hpp>
 
 namespace pfp_rlbwt {
 
@@ -196,6 +197,69 @@ inline void fit_text_length(uint64_t n, params& prm)
 }
 
 /**
+ * @brief logs the sizes of a prefix-free parsing and returns them
+ * @param prs the parsing
+ * @param prm parameters
+ * @return the sizes of the parsing (the number of runs is not set)
+ */
+template <typename sym_t>
+result log_parsing_sizes(const parsing<sym_t>& prs, const params& prm)
+{
+    result res;
+    res.n_with_terminator = prs.n + 1;
+    res.num_phrases = prs.num_phrases;
+    res.num_phrase_runs = prs.num_phrase_runs;
+    res.num_words = prs.dict.num_words;
+    res.dictionary_size = prs.dict.size;
+
+    if (prm.log) {
+        /* |P| is the number of phrase runs; the share of the phrases that equal the phrase before them, i.e., that are
+           merged into a run, follows if there are any (their number, if the share rounds to 0.00 %) */
+        const uint64_t pfp_size = res.num_phrases + res.dictionary_size;
+        const uint64_t merged = res.num_phrases - res.num_phrase_runs;
+        const std::string merged_share = merged == 0 ? std::string()
+            : 20000 * merged < res.num_phrases ? " (" + format_count(merged, "phrase") + " in runs)"
+            : " (" + format_percentage(merged, res.num_phrases) + " runs)";
+        log_message("|" + level_name("P") + "| = " + format_number(res.num_phrase_runs) + merged_share
+            + ", |" + level_name("D") + "| = " + format_number(res.dictionary_size) + ", " + level_name("d") + " = "
+            + format_number(res.num_words) + ", n/|PFP| = " + format_ratio(double(prs.n) / double(pfp_size)) + "\n");
+    }
+
+    return res;
+}
+
+/**
+ * @brief builds the output from the parsing (see build_from_parsing) with suffix arrays of the fewest bytes per value
+ * @param prs the parsing; its phrases are freed
+ * @param sizes the sizes of the parsing
+ * @param prm parameters
+ * @param prefix path prefix of the output files
+ * @param level_out if not nullptr, the runs and the suffix array are written to it (see build_level)
+ * @return sizes of the parsing and of the output
+ */
+template <typename sym_t>
+result build_output(parsing<sym_t>& prs, const result& sizes, const params& prm, const std::string& prefix,
+    level_output* level_out)
+{
+    result res = sizes;
+    // the type of the suffix arrays is chosen by the largest length and alphabet size of the inputs of libsais
+    const uint64_t max_index = std::max({ res.num_phrase_runs + 1, res.dictionary_size,
+        dictionary_alphabet_size(prs.dict, prs.max_symbol) });
+
+    if (max_index <= PFP_RLBWT_MAX_INDEX32) {
+        res.r = build_from_parsing<sym_t, int32_t>(prs, prm, prefix, level_out);
+    } else if (max_index <= PFP_RLBWT_MAX_INDEX40) {
+        res.r = build_from_parsing<sym_t, sa_int40_t>(prs, prm, prefix, level_out);
+    } else if (max_index <= uint64_t(SA_INT48_MAX_N)) {
+        res.r = build_from_parsing<sym_t, sa_int48_t>(prs, prm, prefix, level_out);
+    } else {
+        throw std::length_error("pfp_rlbwt: the parsing is too large for 48-bit suffix arrays");
+    }
+
+    return res;
+}
+
+/**
  * @brief computes the prefix-free parsing of the text, logs its sizes and builds the output from it (see build and
  *        build_level)
  * @param text the text T
@@ -210,7 +274,9 @@ result build_parsed(text_ranges<sym_t>& text, const std::string& prefix, params 
     std::chrono::steady_clock::time_point time;
     log_phase_start(prm.log, time, current_level == 1 ? "building PFP" : "building PFP of " + level_text_name());
     text.split(prm.num_threads);
-    const uint64_t seed = choose_trigger_seed<sym_t>(text, prm);
+    const uint64_t seed = prm.reversed_parsing_file.empty()
+        ? choose_trigger_seed<rolling_window_hash<sym_t>>(text, prm)
+        : choose_trigger_seed<symmetric_window_hash<sym_t>>(text, prm);
     /* on a level after the first, the level is continued after the parse only if level_out->parsed returns true (see
        parse), and a degenerate parse is not repeated (its prefix-free parsing is larger than half of the text) */
     bool stopped = false;
@@ -237,43 +303,16 @@ result build_parsed(text_ranges<sym_t>& text, const std::string& prefix, params 
         if (retry.num_phrases > prs.num_phrases) prs = std::move(retry);
     }
 
-    result res;
-    res.n_with_terminator = n + 1;
-    res.num_phrases = prs.num_phrases;
-    res.num_phrase_runs = prs.num_phrase_runs;
-    res.num_words = prs.dict.num_words;
-    res.dictionary_size = prs.dict.size;
+    const result sizes = log_parsing_sizes(prs, prm);
+    if (stopped) return sizes;
 
-    if (prm.log) {
-        /* |P| is the number of phrase runs; the share of the phrases that equal the phrase before them, i.e., that are
-           merged into a run, follows if there are any (their number, if the share rounds to 0.00 %) */
-        const uint64_t pfp_size = res.num_phrases + res.dictionary_size;
-        const uint64_t merged = res.num_phrases - res.num_phrase_runs;
-        const std::string merged_share = merged == 0 ? std::string()
-            : 20000 * merged < res.num_phrases ? " (" + format_count(merged, "phrase") + " in runs)"
-            : " (" + format_percentage(merged, res.num_phrases) + " runs)";
-        log_message("|" + level_name("P") + "| = " + format_number(res.num_phrase_runs) + merged_share
-            + ", |" + level_name("D") + "| = " + format_number(res.dictionary_size) + ", " + level_name("d") + " = "
-            + format_number(res.num_words) + ", n/|PFP| = " + format_ratio(double(n) / double(pfp_size)) + "\n");
+    if (!prm.reversed_parsing_file.empty()) {
+        log_phase_start(prm.log, time, "storing the PFP of the reversed text");
+        store_reversed_parsing(prs, prm.reversed_parsing_file, prm.num_threads);
+        log_phase_end(prm.log, time);
     }
 
-    if (stopped) return res;
-
-    // the type of the suffix arrays is chosen by the largest length and alphabet size of the inputs of libsais
-    const uint64_t max_index = std::max({ res.num_phrase_runs + 1, res.dictionary_size,
-        dictionary_alphabet_size(prs.dict, prs.max_symbol) });
-
-    if (max_index <= PFP_RLBWT_MAX_INDEX32) {
-        res.r = build_from_parsing<sym_t, int32_t>(prs, prm, prefix, level_out);
-    } else if (max_index <= PFP_RLBWT_MAX_INDEX40) {
-        res.r = build_from_parsing<sym_t, sa_int40_t>(prs, prm, prefix, level_out);
-    } else if (max_index <= uint64_t(SA_INT48_MAX_N)) {
-        res.r = build_from_parsing<sym_t, sa_int48_t>(prs, prm, prefix, level_out);
-    } else {
-        throw std::length_error("pfp_rlbwt: the parsing is too large for 48-bit suffix arrays");
-    }
-
-    return res;
+    return build_output(prs, sizes, prm, prefix, level_out);
 }
 
 template <typename sym_t>
@@ -307,6 +346,24 @@ result build(const text_source<sym_t>& text, const std::string& prefix, const pa
 {
     source_ranges<sym_t> ranges(text);
     return build<sym_t>(ranges, prefix, prm);
+}
+
+template <typename sym_t>
+result build_reversed(const std::string& parsing_file, const std::string& prefix, const params& prm_in)
+{
+    params prm = prm_in;
+    prm.reversed_parsing_file.clear();
+    temporary_file file(parsing_file); // removes the file
+    check_params(prm);
+    std::chrono::steady_clock::time_point time;
+    log_phase_start(prm.log, time, "reading the PFP");
+    parsing<sym_t> prs = load_reversed_parsing<sym_t>(parsing_file, prm.num_threads);
+    log_phase_end(prm.log, time);
+    file.remove();
+    prm.window = prs.w;
+    fit_text_length(prs.n, prm);
+    prs.position_bytes = prm.position_bytes;
+    return build_output(prs, log_parsing_sizes(prs, prm), prm, prefix, nullptr);
 }
 
 } // namespace pfp_rlbwt

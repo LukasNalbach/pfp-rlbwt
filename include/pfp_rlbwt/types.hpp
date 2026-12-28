@@ -33,6 +33,7 @@
 #define PFP_RLBWT_PFP_RLBWT_TYPES_HPP
 
 #include <cstdint>
+#include <string>
 
 #include <rlbwt/types.hpp>
 
@@ -56,6 +57,9 @@ struct params : output_params {
     uint64_t recursion_window = 6;
     uint64_t recursion_modulus = 20;
     uint64_t recursion_min_phrase_runs = uint64_t { 1 } << 20;
+    /* if it is not empty, build writes the prefix-free parsing of T^R to this file, from which build_reversed computes the
+       output for T^R (the trigger strings of T are then the reversed trigger strings of T^R, see symmetric_window_hash) */
+    std::string reversed_parsing_file;
     bool log = false; // print the phases and their running times
 };
 

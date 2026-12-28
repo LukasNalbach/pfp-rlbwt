@@ -199,12 +199,12 @@ inline uint32_t word_table<sym_t>::count_occurrences(const sym_t* s, uint64_t le
     }
 }
 
-template <typename sym_t>
+template <typename window_t, typename sym_t>
 inline uint64_t parse_phrases_in_range(typename text_ranges<sym_t>::reader& in, bool first, const params& prm,
     uint64_t seed, word_table<sym_t>& table, word_arena& arena, thread_phrases& out, uint64_t block_len)
 {
     const uint64_t w = prm.window;
-    rolling_window_hash<sym_t> window(w, prm.modulus, seed);
+    window_t window(w, prm.modulus, seed);
     std::vector<sym_t> phrase; // S[b_k..x], where x is the position read last
     bool in_phrase = first;
     if (first) phrase.push_back(dollar);
@@ -369,7 +369,7 @@ inline uint64_t parse_phrases_in_range(typename text_ranges<sym_t>::reader& in, 
     return finish();
 }
 
-template <typename sym_t>
+template <typename window_t, typename sym_t>
 inline uint64_t choose_trigger_seed(text_ranges<sym_t>& text, const params& prm)
 {
     const uint16_t p = prm.num_threads;
@@ -384,8 +384,8 @@ inline uint64_t choose_trigger_seed(text_ranges<sym_t>& text, const params& prm)
             const sym_t* block = reader->next(block_len, len);
             // the first block lies after the range only if the range is empty
             if (len == 0 || reader->range_length() == 0) continue;
-            rolling_window_hash<sym_t> window(w, prm.modulus, 0);
-            rolling_window_hash<sym_t> retry_window(w, prm.modulus, retry_trigger_seed);
+            window_t window(w, prm.modulus, 0);
+            window_t retry_window(w, prm.modulus, retry_trigger_seed);
             uint64_t num_triggers = 0;
             uint64_t num_retry_triggers = 0;
 
@@ -474,13 +474,15 @@ inline parsing<sym_t> parse(text_ranges<sym_t>& text, const params& prm, uint64_
 
     phase_progress prog(prm.log, text.max_size());
     const uint64_t block_len = block_symbols<sym_t>(); // evaluated in this thread (see current_level)
+    const auto parse_range = prm.reversed_parsing_file.empty()
+        ? parse_phrases_in_range<rolling_window_hash<sym_t>, sym_t>
+        : parse_phrases_in_range<symmetric_window_hash<sym_t>, sym_t>;
 
     // in part i, the phrases starting in range i are parsed, in part 0 also the one starting at 0
     run_on_threads(p, [&](uint64_t t, uint64_t team_size) {
         for (uint64_t i = t; i < p; i += team_size) {
             std::unique_ptr<typename text_ranges<sym_t>::reader> in = text.open(i, &prog);
-            max_sym[i] = parse_phrases_in_range<sym_t>(*in, i == 0, prm, seed, table, arenas[i],
-                prs.phrases_of_thread[i], block_len);
+            max_sym[i] = parse_range(*in, i == 0, prm, seed, table, arenas[i], prs.phrases_of_thread[i], block_len);
             range_len[i] = in->range_length();
         }
     });

@@ -26,7 +26,7 @@
 
 /**
  * @file test-pfp-rlbwt.cpp
- * @brief fuzz tests of pfp_rlbwt::build
+ * @brief fuzz tests of pfp_rlbwt::build and pfp_rlbwt::build_reversed
  */
 
 #include <algorithm>
@@ -403,17 +403,6 @@ void check_output(const std::string& prefix, const std::vector<sym_t>& text, con
     if (params.write_lcp) ASSERT_NO_FATAL_FAILURE(check_full(pfp_rlbwt::ext_lcp, expected.lcp_full));
 }
 
-// builds the output for a text with the given parameters and compares it with the expected output
-template <typename sym_t>
-void verify_build(const std::vector<sym_t>& text, const pfp_rlbwt::params& params)
-{
-    const std::string prefix = temporary_file_path("pfp-rlbwt-test-");
-    const file_remover remover { output_files(prefix) };
-    pfp_rlbwt::memory_source<sym_t> source(text.data(), text.size());
-    const pfp_rlbwt::result result = pfp_rlbwt::build(source, prefix, params);
-    ASSERT_NO_FATAL_FAILURE(check_output(prefix, text, params, result));
-}
-
 // draws the parameters of a construction
 pfp_rlbwt::params random_params()
 {
@@ -452,6 +441,9 @@ pfp_rlbwt::params random_params()
     // 0 (the smallest number of bytes) or any width in [min_value_bytes..max_value_bytes]
     params.position_bytes = random_in(0, 1) == 0 ? 0 : random_in(pfp_rlbwt::min_value_bytes, pfp_rlbwt::max_value_bytes);
 
+    // the prefix-free parsing of the reversed text is written with probability 1/2 (see verify_reversed)
+    if (random_in(0, 1) == 0) params.reversed_parsing_file = temporary_file_path("pfp-rlbwt-test-parsing-");
+
     // up to max_extra_sections extra sections with distinct identifiers and random bytes
     for (uint64_t i = random_in(0, max_extra_sections); i > 0; i--) {
         const uint64_t id = pfp_rlbwt::first_extra_section + params.extra_sections.size() + random_in(0, 1);
@@ -462,6 +454,33 @@ pfp_rlbwt::params random_params()
     }
 
     return params;
+}
+
+/* builds the output for the reversed text from the parsing that build has written for the text with the given parameters,
+   with other random parameters of the output, and compares it with the expected output */
+template <typename sym_t>
+void verify_reversed(const std::vector<sym_t>& text, const pfp_rlbwt::params& params)
+{
+    ASSERT_TRUE(std::filesystem::exists(params.reversed_parsing_file));
+    const pfp_rlbwt::params reversed_params = random_params();
+    const std::string prefix = temporary_file_path("pfp-rlbwt-test-");
+    const file_remover remover { output_files(prefix) };
+    const pfp_rlbwt::result result = pfp_rlbwt::build_reversed<sym_t>(params.reversed_parsing_file, prefix, reversed_params);
+    EXPECT_FALSE(std::filesystem::exists(params.reversed_parsing_file));
+    const std::vector<sym_t> reversed(text.rbegin(), text.rend());
+    ASSERT_NO_FATAL_FAILURE(check_output(prefix, reversed, reversed_params, result));
+}
+
+// builds the output for a text with the given parameters and compares it with the expected output
+template <typename sym_t>
+void verify_build(const std::vector<sym_t>& text, const pfp_rlbwt::params& params)
+{
+    const std::string prefix = temporary_file_path("pfp-rlbwt-test-");
+    const file_remover remover { output_files(prefix) };
+    pfp_rlbwt::memory_source<sym_t> source(text.data(), text.size());
+    const pfp_rlbwt::result result = pfp_rlbwt::build(source, prefix, params);
+    ASSERT_NO_FATAL_FAILURE(check_output(prefix, text, params, result));
+    if (!params.reversed_parsing_file.empty()) ASSERT_NO_FATAL_FAILURE(verify_reversed(text, params));
 }
 
 /* draws a text with symbols of type sym_t, random or repetitive over a random alphabet: for one-byte symbols drawn from
@@ -572,9 +591,11 @@ void verify_byte_input(const byte_input& input, pfp_rlbwt::params params)
     if (!mapped || pfp_rlbwt::min_symbol + bytes.size() <= num_byte_values) {
         const std::vector<uint8_t> expected(symbols.begin(), symbols.end());
         ASSERT_NO_FATAL_FAILURE(check_output(prefix, expected, params, result));
+        if (!params.reversed_parsing_file.empty()) ASSERT_NO_FATAL_FAILURE(verify_reversed(expected, params));
     } else {
         const std::vector<uint16_t> expected(symbols.begin(), symbols.end());
         ASSERT_NO_FATAL_FAILURE(check_output(prefix, expected, params, result));
+        if (!params.reversed_parsing_file.empty()) ASSERT_NO_FATAL_FAILURE(verify_reversed(expected, params));
     }
 }
 
@@ -896,8 +917,10 @@ void verify_fasta_ranges(bool long_lines)
     const pfp_rlbwt::result result = pfp_rlbwt::build(*ranges, prefix, params);
     std::vector<uint8_t> renamed(text.begin(), text.end());
     for (uint8_t& c : renamed) c = map[c];
+    if (!params.reversed_parsing_file.empty()) ASSERT_NO_FATAL_FAILURE(verify_reversed(renamed, params));
     const pfp_rlbwt::memory_source<uint8_t> source(renamed.data(), renamed.size());
     const pfp_rlbwt::result expected = pfp_rlbwt::build(source, expected_prefix, params);
+    std::filesystem::remove(params.reversed_parsing_file);
     ASSERT_EQ(result.n_with_terminator, expected.n_with_terminator);
     ASSERT_EQ(result.r, expected.r);
     ASSERT_EQ(ranges->scan().freq, f.freq);
@@ -1080,6 +1103,26 @@ TEST(test_pfp_rlbwt, word_ids)
         const uint64_t first = random_in(0, num);
         pfp_rlbwt::word_id_vector::reader in(v, first);
         for (uint64_t i = first; i < num; i++) ASSERT_EQ(in.next(), ids[i]) << i;
+
+        // the ids of the blocks from the last to the first one, and a sequence of the blocks in this order
+        std::vector<uint32_t> backward, expected_blocks;
+        pfp_rlbwt::word_id_vector blocks;
+
+        v.for_each_block_backward([&](const uint8_t* bytes, uint64_t size, uint8_t width) {
+            const uint64_t padding = pfp_rlbwt::word_id_vector::long_bytes - width;
+            pfp_rlbwt::malloc_array_t<uint8_t> block = pfp_rlbwt::new_malloc_array<uint8_t>(size * width + padding);
+            std::memcpy(block.get(), bytes, size * width);
+            blocks.append_block(std::move(block), size, width);
+            std::vector<uint32_t> block_ids(size, 0);
+            for (uint64_t i = 0; i < size; i++) std::memcpy(&block_ids[i], bytes + i * width, width);
+            expected_blocks.insert(expected_blocks.end(), block_ids.begin(), block_ids.end());
+            backward.insert(backward.end(), block_ids.rbegin(), block_ids.rend());
+        });
+
+        EXPECT_EQ(backward, std::vector<uint32_t>(ids.rbegin(), ids.rend()));
+        ASSERT_EQ(blocks.size(), num);
+        pfp_rlbwt::word_id_vector::reader block_reader(blocks);
+        for (uint64_t i = 0; i < num; i++) ASSERT_EQ(block_reader.next(), expected_blocks[i]) << i;
         std::vector<uint32_t> moved(num);
         v.move_to([&](uint64_t i, uint32_t id) { moved[i] = id; }, random_in(1, max_threads));
         EXPECT_EQ(moved, ids);
