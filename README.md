@@ -50,7 +50,7 @@ other CPUs, `PFP_RLBWT_STATIC_RUNTIME`, `PFP_RLBWT_TMPDIR`, ...) are described i
 ### macOS
 
 Apple Clang has no OpenMP runtime; install LLVM's `libomp` and the build tools with [Homebrew](https://brew.sh) (the
-compiler comes with Xcode or the Command Line Tools, `xcode-select --install`):
+compiler comes with Xcode or the Command Line Tools, version 26 or later, `xcode-select --install`):
 
 ```shell
 brew install cmake ninja libomp
@@ -76,6 +76,11 @@ Tested on Apple silicon with Apple Clang 21 (macOS 26).
   the FASTA file: each header line and each run of symbols outside the alphabet of `-A` (default: every printable
   character, after upper-casing) is replaced with one separator symbol (`0x7F`), the lines before the first header are
   skipped and carriage returns are dropped.
+
+  The file can be compressed with gzip or bgzip, or be an [AGC](https://github.com/refresh-bio/agc) archive, which is
+  read as the FASTA file with all samples in the order of `agc listset` (`-agc-samples <names>` and
+  `-agc-exclude <names>` select samples). It is decompressed in parallel while it is read; nothing is unpacked to the
+  disk. `pfp-rlbwt genome.fa.gz` and `pfp-rlbwt -agc-exclude 'GRCh38*,chm13*' genomes.agc`
 - **pfp-rlbwt-comp**: compresses a file into `<input_file>.rlbwt` and restores it with `-d`. A FASTA file is stored as
   its sequences, its header lines and its line layout (`-fasta on|off|auto`).
   `pfp-rlbwt-comp -p 16 text.txt` and `pfp-rlbwt-comp -d -p 16 -o restored.txt text.txt.rlbwt`

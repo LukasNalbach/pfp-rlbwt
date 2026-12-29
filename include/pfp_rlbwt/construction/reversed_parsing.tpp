@@ -274,7 +274,8 @@ inline void store_reversed_parsing(const parsing<sym_t>& prs, const std::string&
         return reversed_less(word(a), dict.length(a), word(b), dict.length(b));
     }, threads);
 
-    for (const auto& [rank, reversed] : with_dollar) {
+    for (const auto& [rank, reversed_word] : with_dollar) {
+        const std::vector<sym_t>& reversed = reversed_word;
         order.insert(std::partition_point(order.begin(), order.end(), [&](uint32_t s) {
             if (const std::vector<sym_t>* other = dollar_word(s); other != nullptr) return *other < reversed;
             const sym_t* str = word(s);

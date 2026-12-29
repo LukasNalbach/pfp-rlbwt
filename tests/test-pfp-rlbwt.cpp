@@ -52,6 +52,7 @@
 #include <pfp_rlbwt/pfp_rlbwt.hpp>
 #include <rlbwt/byte_file.hpp>
 #include <rlbwt/readers.hpp>
+#include "test-compressed-input.hpp"
 #include "test-fasta.hpp"
 #include "test-fuzz.hpp"
 #include "test-inputs.hpp"
@@ -517,23 +518,26 @@ std::vector<sym_t> random_text(bool repetitive)
 
 // a byte file and the transformation it is read with in the FASTA mode
 struct byte_input {
-    std::string file; // the bytes of the file
+    std::string path; // the temporary file
+    std::string file; // the bytes of the file, of a compressed file after the decompression
     std::optional<pfp_rlbwt::fasta_transform> fasta; // the transformation (none: the text is the file)
 };
 
-/* draws a byte file: with probability 1/2 a text of random_text, else a FASTA file (see random_fasta_file) read with
-   an alphabet of random_fasta_alphabet */
+/* draws a byte file: with probability 1/2 a text of random_text (see write_random_format), else a FASTA file (see
+   write_random_fasta_file) read with an alphabet of random_fasta_alphabet */
 byte_input random_byte_input(bool repetitive)
 {
     byte_input input;
+    input.path = temporary_file_path("pfp-rlbwt-test-input-");
 
     if (random_in(0, 1) == 0) {
         const std::vector<uint8_t> text = random_text<uint8_t>(repetitive);
         input.file.assign(text.begin(), text.end());
+        write_random_format(input.path, input.file, gen);
         return input;
     }
 
-    input.file = random_fasta_file(text_length, num_byte_values - 1, gen);
+    input.file = write_random_fasta_file(input.path, text_length, num_byte_values - 1, gen);
     input.fasta.emplace(random_fasta_alphabet(gen));
     return input;
 }
@@ -544,15 +548,14 @@ byte_input random_byte_input(bool repetitive)
    runs file (see section_byte_map) */
 void verify_byte_input(const byte_input& input, pfp_rlbwt::params params)
 {
-    const std::string path = temporary_file_path("pfp-rlbwt-test-input-");
     const std::string prefix = temporary_file_path("pfp-rlbwt-test-");
     file_remover remover { output_files(prefix) };
-    remover.paths.push_back(path);
-    std::ofstream(path, std::ios::binary).write(input.file.data(), input.file.size());
+    remover.paths.push_back(input.path);
     const bool reverse = random_in(0, 1) != 0;
-    const pfp_rlbwt::result result = rlbwt::build_byte_file(path, input.fasta ? &*input.fasta : nullptr, reverse,
+    const pfp_rlbwt::result result = rlbwt::build_byte_file(input.path, input.fasta ? &*input.fasta : nullptr, reverse,
         pfp_rlbwt::min_symbol, params, params.num_threads, false,
         [&](const auto& text) { return pfp_rlbwt::build(text, prefix, params); });
+    forget_input(input.path);
 
     std::string text = input.fasta ? reference_fasta_text(input.file, *input.fasta) : input.file;
     if (reverse) std::reverse(text.begin(), text.end());

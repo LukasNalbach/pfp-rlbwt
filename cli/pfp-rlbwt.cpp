@@ -43,6 +43,7 @@
 
 #include <misc/cli_help.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/log.hpp>
 #include <misc/measurement.hpp>
 #include <pfp_rlbwt/fasta.hpp>
@@ -61,6 +62,7 @@ struct pfp_rlbwt_cli_t {
     fasta_option fasta = fasta_option::detect; // -fasta
     bool fasta_mode = false; // whether the input file is read in the FASTA mode (see run)
     std::string fasta_alphabet = std::string(fasta_default_alphabet); // -A
+    agc_samples samples; // -agc-samples, -agc-exclude
     bool reverse = false; // -rev
     pfp_rlbwt::params params; // the parameters of the construction
     direct_ofstream measurement_file; // -m
@@ -82,7 +84,7 @@ void print_help(std::ostream& out)
         "the LCP array with one value per position.",
         "pfp-rlbwt [options] <input_file>");
     h.group("arguments");
-    h.option("<input_file>", "", "the text; in the FASTA mode a FASTA file");
+    h.option("<input_file>", "", "the text; in the FASTA mode a FASTA file; " + compressed_input_help);
     h.group("input");
     h.option("-symbol-bytes <b>", "integer in [1, " + std::to_string(sizeof(uint64_t)) + "] (default: 1)",
         "the number of bytes per symbol of the input file (little endian); with more than 1, every symbol has to be "
@@ -94,6 +96,7 @@ void print_help(std::ostream& out)
         "the alphabet of -A (after upper-casing) with one separator symbol, skip the lines before the first header and "
         "drop carriage returns");
     h.option_fasta_alphabet();
+    h.option_agc_samples();
     h.option("-rev", "", "compute the output for the reversed file");
     h.group("parsing");
     h.option("-w <w>", "integer >= 1 (default: " + std::to_string(defaults.window) + ")",
@@ -195,7 +198,7 @@ void read_arguments(int argc, char** argv)
             params.write_lcp = true;
         } else if (s == "-m") {
             read_measurement_option(args, cli.measurement_file, cli.text_name);
-        } else {
+        } else if (!read_agc_option(args, s, cli.samples)) {
             throw unknown_option(s);
         }
     }
@@ -203,7 +206,8 @@ void read_arguments(int argc, char** argv)
     if (args.empty()) throw usage_error("expected <input_file>");
     cli.path_input_file = args.next();
     if (!args.empty()) throw usage_error("expected exactly one <input_file>");
-    if (cli.base_name.empty()) cli.base_name = cli.path_input_file;
+    choose_agc_samples(cli.path_input_file, cli.samples);
+    if (cli.base_name.empty()) cli.base_name = input_cache_base(cli.path_input_file);
     if (cli.fasta == fasta_option::on && cli.symbol_bytes != 1) throw usage_error("-fasta on needs -symbol-bytes 1");
 }
 
@@ -245,9 +249,9 @@ void run()
 {
     pfp_rlbwt::params& params = cli.params;
     const uint64_t p = cli.p;
-    std::error_code ec;
-    const uint64_t bytes = std::filesystem::file_size(cli.path_input_file, ec);
-    if (ec) throw std::runtime_error("cannot read " + cli.path_input_file);
+    const auto time_start = now();
+    const uint64_t baseline_mem_usage = malloc_count_current();
+    const uint64_t bytes = prepare_input(cli.path_input_file, p);
     if (bytes % cli.symbol_bytes != 0) {
         throw std::runtime_error("the size of the input file is not a multiple of " + std::to_string(cli.symbol_bytes)
             + " bytes");
@@ -284,8 +288,6 @@ void run()
             + format_number(params.recursion_modulus) : std::string()),
         output_names);
 
-    const auto time_start = now();
-    const uint64_t baseline_mem_usage = malloc_count_current();
     malloc_count_reset_peak();
     pfp_rlbwt::result result;
 
@@ -299,6 +301,7 @@ void run()
     // peak memory usage over all phases (see log_phase_start)
     const uint64_t peak = overall_peak() - baseline_mem_usage;
     uint64_t output_size = 0; // the total size of the output files in bytes
+    std::error_code ec;
 
     for (const auto& [written, ext] : outputs) {
         if (!written) continue;

@@ -45,6 +45,7 @@
 
 #include <fasta/scan.hpp>
 #include <misc/files.hpp>
+#include <misc/input_reader.hpp>
 #include <misc/memory.hpp>
 #include <pfp_rlbwt/text_ranges.hpp>
 #include <pfp_rlbwt/types.hpp>
@@ -134,7 +135,7 @@ private:
     bool merged = false;
 
     // returns a new reader of the bytes of the FASTA file
-    auto open_file() const { return direct_reader(path); }
+    auto open_file() const { return input_reader(path); }
     memory_file open_memory() const { return memory_file(data, file_size); }
 
     // sets the starts of p ranges (see fasta_range_starts)

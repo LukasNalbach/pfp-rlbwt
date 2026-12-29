@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as follows."
+type: software
+title: "pfp-rlbwt"
+abstract: "Parallel construction of the run-length encoded Burrows-Wheeler transform with prefix-free parsing, and a compressor based on it."
+authors:
+  - family-names: Nalbach
+    given-names: Lukas
+    orcid: https://orcid.org/0009-0002-2839-2969
+    affiliation: TU Dortmund University
+repository-code: https://github.com/LukasNalbach/pfp-rlbwt
+license: MIT
+keywords:
+  - Burrows-Wheeler transform
+  - run-length encoding
+  - prefix-free parsing
+  - suffix array
